@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -1715,6 +1716,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			promptCacheKey = strings.TrimSpace(v)
 		}
 	}
+	defaultMappedModel := ""
+	if c != nil {
+		defaultMappedModel = strings.TrimSpace(c.GetString("openai_responses_fallback_model"))
+	}
 
 	// Track if body needs re-serialization
 	bodyModified := false
@@ -1775,7 +1780,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 
 	// 对所有请求执行模型映射（包含 Codex CLI）。
-	mappedModel := account.GetMappedModel(reqModel)
+	mappedModel := resolveOpenAIForwardModel(account, reqModel, defaultMappedModel)
 	if mappedModel != reqModel {
 		logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Model mapping applied: %s -> %s (account: %s, isCodexCLI: %v)", reqModel, mappedModel, account.Name, isCodexCLI)
 		reqBody["model"] = mappedModel
@@ -3681,10 +3686,29 @@ func (s *OpenAIGatewayService) handleOAuthSSEToJSON(resp *http.Response, c *gin.
 
 	usage := &OpenAIUsage{}
 	if ok {
-		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(finalResponse); parsed {
-			*usage = parsedUsage
+		var parsedResponse apicompat.ResponsesResponse
+		if err := json.Unmarshal(finalResponse, &parsedResponse); err == nil {
+			if !responsesOutputHasMeaningfulData(parsedResponse.Output) {
+				if reconstructed := reconstructResponsesOutputFromSSEBody(bodyText); len(reconstructed) > 0 {
+					parsedResponse.Output = reconstructed
+				}
+			}
+			if parsedResponse.Usage != nil {
+				usage.InputTokens = parsedResponse.Usage.InputTokens
+				usage.OutputTokens = parsedResponse.Usage.OutputTokens
+				if parsedResponse.Usage.InputTokensDetails != nil {
+					usage.CacheReadInputTokens = parsedResponse.Usage.InputTokensDetails.CachedTokens
+				}
+			}
+			if body, err = json.Marshal(&parsedResponse); err != nil {
+				body = finalResponse
+			}
+		} else {
+			if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(finalResponse); parsed {
+				*usage = parsedUsage
+			}
+			body = finalResponse
 		}
-		body = finalResponse
 		if originalModel != mappedModel {
 			body = s.replaceModelInResponseBody(body, mappedModel, originalModel)
 		}

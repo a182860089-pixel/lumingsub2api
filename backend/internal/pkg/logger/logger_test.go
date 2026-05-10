@@ -26,6 +26,7 @@ func TestInit_DualOutput(t *testing.T) {
 	os.Stdout = stdoutW
 	os.Stderr = stderrW
 	t.Cleanup(func() {
+		closeOutputs()
 		os.Stdout = origStdout
 		os.Stderr = origStderr
 		_ = stdoutR.Close()

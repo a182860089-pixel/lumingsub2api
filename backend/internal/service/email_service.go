@@ -6,12 +6,15 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"net/smtp"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -26,6 +29,14 @@ var (
 	// Password reset errors
 	ErrInvalidResetToken = infraerrors.BadRequest("INVALID_RESET_TOKEN", "invalid or expired password reset token")
 )
+
+var smtpTLSConfigFactory = func(host string) *tls.Config {
+	return &tls.Config{
+		ServerName: host,
+		// 强制 TLS 1.2+，避免协议降级导致的弱加密风险。
+		MinVersion: tls.VersionTLS12,
+	}
+}
 
 // EmailCache defines cache operations for email service
 type EmailCache interface {
@@ -67,6 +78,9 @@ const (
 
 	// Password reset email cooldown (prevent email bombing)
 	passwordResetEmailCooldown = 30 * time.Second
+
+	// SMTP network timeout for connect/auth/send flows.
+	smtpNetworkTimeout = 10 * time.Second
 )
 
 // SMTPConfig SMTP配置
@@ -77,7 +91,7 @@ type SMTPConfig struct {
 	Password string
 	From     string
 	FromName string
-	UseTLS   bool
+	UseTLS   bool // 465 uses implicit TLS; other ports use STARTTLS when enabled.
 }
 
 // EmailService 邮件服务
@@ -147,6 +161,10 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 
 // SendEmailWithConfig 使用指定配置发送邮件
 func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body string) error {
+	if err := validateSMTPConfig(config); err != nil {
+		return err
+	}
+
 	from := config.From
 	if config.FromName != "" {
 		from = fmt.Sprintf("%s <%s>", config.FromName, config.From)
@@ -155,46 +173,150 @@ func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
 		from, to, subject, body)
 
-	addr := fmt.Sprintf("%s:%d", config.Host, config.Port)
-	auth := smtp.PlainAuth("", config.Username, config.Password, config.Host)
+	client, err := s.connectSMTP(config)
+	if err != nil {
+		return err
+	}
+	defer closeSMTPClient(client)
 
-	if config.UseTLS {
-		return s.sendMailTLS(addr, auth, config.From, to, []byte(msg), config.Host)
+	if err := authenticateSMTPClient(client, config); err != nil {
+		return err
 	}
 
-	return smtp.SendMail(addr, auth, config.From, []string{to}, []byte(msg))
+	return sendMailWithClient(client, config.From, []string{to}, []byte(msg))
 }
 
-// sendMailTLS 使用TLS发送邮件
-func (s *EmailService) sendMailTLS(addr string, auth smtp.Auth, from, to string, msg []byte, host string) error {
-	tlsConfig := &tls.Config{
-		ServerName: host,
-		// 强制 TLS 1.2+，避免协议降级导致的弱加密风险。
-		MinVersion: tls.VersionTLS12,
+func validateSMTPConfig(config *SMTPConfig) error {
+	if config == nil {
+		return fmt.Errorf("smtp config is required")
 	}
 
-	conn, err := tls.Dial("tcp", addr, tlsConfig)
+	host := strings.TrimSpace(config.Host)
+	if host == "" {
+		return fmt.Errorf("smtp host is required")
+	}
+	if config.Port <= 0 {
+		return fmt.Errorf("smtp port must be greater than 0")
+	}
+
+	lowerHost := strings.ToLower(host)
+	if strings.HasPrefix(lowerHost, "imap.") || strings.HasPrefix(lowerHost, "pop.") || config.Port == 993 || config.Port == 995 {
+		suggestedHost := suggestSMTPHost(host)
+		return fmt.Errorf(
+			"invalid SMTP server %s:%d: this looks like an IMAP/POP server, use %s:465 (TLS) or %s:587 (STARTTLS)",
+			host,
+			config.Port,
+			suggestedHost,
+			suggestedHost,
+		)
+	}
+
+	if config.Port == 465 && !config.UseTLS {
+		return fmt.Errorf("port 465 requires TLS to be enabled")
+	}
+
+	return nil
+}
+
+func suggestSMTPHost(host string) string {
+	trimmed := strings.TrimSpace(host)
+	switch {
+	case strings.HasPrefix(strings.ToLower(trimmed), "imap."):
+		return "smtp." + strings.TrimPrefix(trimmed, "imap.")
+	case strings.HasPrefix(strings.ToLower(trimmed), "pop."):
+		return "smtp." + strings.TrimPrefix(trimmed, "pop.")
+	default:
+		return trimmed
+	}
+}
+
+func shouldUseImplicitTLS(config *SMTPConfig) bool {
+	return config.UseTLS && config.Port == 465
+}
+
+func smtpTLSConfig(host string) *tls.Config {
+	return smtpTLSConfigFactory(host)
+}
+
+func wrapSMTPConnectionError(addr string, err error) error {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("smtp connection to %s timed out", addr)
+	}
+	return fmt.Errorf("smtp connection failed: %w", err)
+}
+
+func (s *EmailService) connectSMTP(config *SMTPConfig) (*smtp.Client, error) {
+	if err := validateSMTPConfig(config); err != nil {
+		return nil, err
+	}
+
+	addr := fmt.Sprintf("%s:%d", config.Host, config.Port)
+	dialer := &net.Dialer{Timeout: smtpNetworkTimeout}
+
+	var (
+		conn net.Conn
+		err  error
+	)
+
+	if shouldUseImplicitTLS(config) {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, smtpTLSConfig(config.Host))
+		if err != nil {
+			return nil, wrapSMTPConnectionError(addr, err)
+		}
+	} else {
+		conn, err = dialer.Dial("tcp", addr)
+		if err != nil {
+			return nil, wrapSMTPConnectionError(addr, err)
+		}
+	}
+	if err := conn.SetDeadline(time.Now().Add(smtpNetworkTimeout)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("set smtp deadline: %w", err)
+	}
+
+	client, err := smtp.NewClient(conn, config.Host)
 	if err != nil {
-		return fmt.Errorf("tls dial: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	client, err := smtp.NewClient(conn, host)
-	if err != nil {
-		return fmt.Errorf("new smtp client: %w", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	if err = client.Auth(auth); err != nil {
-		return fmt.Errorf("smtp auth: %w", err)
+		_ = conn.Close()
+		return nil, fmt.Errorf("new smtp client: %w", err)
 	}
 
-	if err = client.Mail(from); err != nil {
+	if config.UseTLS && !shouldUseImplicitTLS(config) {
+		ok, _ := client.Extension("STARTTLS")
+		if !ok {
+			_ = client.Close()
+			return nil, fmt.Errorf("smtp server %s does not support STARTTLS on port %d", config.Host, config.Port)
+		}
+		if err := client.StartTLS(smtpTLSConfig(config.Host)); err != nil {
+			_ = client.Close()
+			return nil, fmt.Errorf("smtp starttls failed: %w", err)
+		}
+	}
+
+	return client, nil
+}
+
+func authenticateSMTPClient(client *smtp.Client, config *SMTPConfig) error {
+	if strings.TrimSpace(config.Username) == "" && strings.TrimSpace(config.Password) == "" {
+		return nil
+	}
+
+	auth := smtp.PlainAuth("", config.Username, config.Password, config.Host)
+	if err := client.Auth(auth); err != nil {
+		return fmt.Errorf("smtp authentication failed: %w", err)
+	}
+	return nil
+}
+
+func sendMailWithClient(client *smtp.Client, from string, to []string, msg []byte) error {
+	if err := client.Mail(from); err != nil {
 		return fmt.Errorf("smtp mail: %w", err)
 	}
 
-	if err = client.Rcpt(to); err != nil {
-		return fmt.Errorf("smtp rcpt: %w", err)
+	for _, recipient := range to {
+		if err := client.Rcpt(recipient); err != nil {
+			return fmt.Errorf("smtp rcpt: %w", err)
+		}
 	}
 
 	w, err := client.Data()
@@ -202,20 +324,23 @@ func (s *EmailService) sendMailTLS(addr string, auth smtp.Auth, from, to string,
 		return fmt.Errorf("smtp data: %w", err)
 	}
 
-	_, err = w.Write(msg)
-	if err != nil {
+	if _, err = w.Write(msg); err != nil {
 		return fmt.Errorf("write msg: %w", err)
 	}
-
-	err = w.Close()
-	if err != nil {
+	if err = w.Close(); err != nil {
 		return fmt.Errorf("close writer: %w", err)
 	}
 
-	// Email is sent successfully after w.Close(), ignore Quit errors
-	// Some SMTP servers return non-standard responses on QUIT
-	_ = client.Quit()
 	return nil
+}
+
+func closeSMTPClient(client *smtp.Client) {
+	if client == nil {
+		return
+	}
+	if err := client.Quit(); err != nil {
+		_ = client.Close()
+	}
 }
 
 // GenerateVerifyCode 生成6位数字验证码
@@ -343,47 +468,13 @@ func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
 
 // TestSMTPConnectionWithConfig 使用指定配置测试SMTP连接
 func (s *EmailService) TestSMTPConnectionWithConfig(config *SMTPConfig) error {
-	addr := fmt.Sprintf("%s:%d", config.Host, config.Port)
-
-	if config.UseTLS {
-		tlsConfig := &tls.Config{
-			ServerName: config.Host,
-			// 与发送逻辑一致，显式要求 TLS 1.2+。
-			MinVersion: tls.VersionTLS12,
-		}
-		conn, err := tls.Dial("tcp", addr, tlsConfig)
-		if err != nil {
-			return fmt.Errorf("tls connection failed: %w", err)
-		}
-		defer func() { _ = conn.Close() }()
-
-		client, err := smtp.NewClient(conn, config.Host)
-		if err != nil {
-			return fmt.Errorf("smtp client creation failed: %w", err)
-		}
-		defer func() { _ = client.Close() }()
-
-		auth := smtp.PlainAuth("", config.Username, config.Password, config.Host)
-		if err = client.Auth(auth); err != nil {
-			return fmt.Errorf("smtp authentication failed: %w", err)
-		}
-
-		return client.Quit()
-	}
-
-	// 非TLS连接测试
-	client, err := smtp.Dial(addr)
+	client, err := s.connectSMTP(config)
 	if err != nil {
-		return fmt.Errorf("smtp connection failed: %w", err)
+		return err
 	}
-	defer func() { _ = client.Close() }()
+	defer closeSMTPClient(client)
 
-	auth := smtp.PlainAuth("", config.Username, config.Password, config.Host)
-	if err = client.Auth(auth); err != nil {
-		return fmt.Errorf("smtp authentication failed: %w", err)
-	}
-
-	return client.Quit()
+	return authenticateSMTPClient(client, config)
 }
 
 // GeneratePasswordResetToken generates a secure 32-byte random token (64 hex characters)

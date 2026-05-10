@@ -5,8 +5,28 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 )
+
+var (
+	restartFallbackMu sync.RWMutex
+	restartFallback   func()
+)
+
+// SetRestartFallback registers an in-process restart fallback for environments
+// that do not use systemd service restarts (for example local Windows/macOS dev).
+func SetRestartFallback(fn func()) {
+	restartFallbackMu.Lock()
+	defer restartFallbackMu.Unlock()
+	restartFallback = fn
+}
+
+func getRestartFallback() func() {
+	restartFallbackMu.RLock()
+	defer restartFallbackMu.RUnlock()
+	return restartFallback
+}
 
 // RestartService triggers a service restart by gracefully exiting.
 //
@@ -22,6 +42,11 @@ import (
 //   - Service configured with Restart=always in systemd unit file
 func RestartService() error {
 	if runtime.GOOS != "linux" {
+		if fallback := getRestartFallback(); fallback != nil {
+			log.Println("Service restart via in-process fallback")
+			go fallback()
+			return nil
+		}
 		log.Println("Service restart via exit only works on Linux with systemd")
 		return nil
 	}

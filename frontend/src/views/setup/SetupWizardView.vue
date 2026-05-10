@@ -77,7 +77,7 @@
                 v-model="formData.database.host"
                 type="text"
                 class="input"
-                placeholder="localhost"
+                placeholder="127.0.0.1"
               />
             </div>
             <div>
@@ -89,18 +89,6 @@
                 placeholder="5432"
               />
             </div>
-          </div>
-
-          <div class="flex items-center justify-between rounded-xl border border-gray-200 p-3 dark:border-dark-700">
-            <div>
-              <p class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ t("setup.redis.enableTls") }}
-              </p>
-              <p class="text-xs text-gray-500 dark:text-dark-400">
-                {{ t("setup.redis.enableTlsHint") }}
-              </p>
-            </div>
-            <Toggle v-model="formData.redis.enable_tls" />
           </div>
 
           <div class="grid grid-cols-2 gap-4">
@@ -202,7 +190,7 @@
                 v-model="formData.redis.host"
                 type="text"
                 class="input"
-                placeholder="localhost"
+                placeholder="127.0.0.1"
               />
             </div>
             <div>
@@ -531,7 +519,7 @@ const getCurrentPort = (): number => {
 
 const formData = reactive<InstallRequest>({
   database: {
-    host: 'localhost',
+    host: '127.0.0.1',
     port: 5432,
     user: 'postgres',
     password: '',
@@ -539,7 +527,7 @@ const formData = reactive<InstallRequest>({
     sslmode: 'disable'
   },
   redis: {
-    host: 'localhost',
+    host: '127.0.0.1',
     port: 6379,
     password: '',
     db: 0,
@@ -551,7 +539,7 @@ const formData = reactive<InstallRequest>({
   },
   server: {
     host: '0.0.0.0',
-    port: getCurrentPort(), // Use current port from browser
+    port: import.meta.env.DEV ? 8080 : getCurrentPort(),
     mode: 'release'
   }
 })
@@ -565,13 +553,28 @@ const canProceed = computed(() => {
     case 2:
       return (
         formData.admin.email &&
-        formData.admin.password.length >= 6 &&
+        formData.admin.password.length >= 8 &&
         formData.admin.password === confirmPassword.value
       )
     default:
       return true
   }
 })
+
+type SetupError = {
+  response?: {
+    data?: {
+      message?: string
+      detail?: string
+    }
+  }
+  message?: string
+}
+
+function getSetupErrorMessage(error: unknown, fallback: string): string {
+  const err = error as SetupError
+  return err.response?.data?.message || err.response?.data?.detail || err.message || fallback
+}
 
 async function testDatabaseConnection() {
   testingDb.value = true
@@ -582,8 +585,7 @@ async function testDatabaseConnection() {
     await testDatabase(formData.database)
     dbConnected.value = true
   } catch (error: unknown) {
-    const err = error as { response?: { data?: { detail?: string } }; message?: string }
-    errorMessage.value = err.response?.data?.detail || err.message || 'Connection failed'
+    errorMessage.value = getSetupErrorMessage(error, 'Connection failed')
   } finally {
     testingDb.value = false
   }
@@ -598,8 +600,7 @@ async function testRedisConnection() {
     await testRedis(formData.redis)
     redisConnected.value = true
   } catch (error: unknown) {
-    const err = error as { response?: { data?: { detail?: string } }; message?: string }
-    errorMessage.value = err.response?.data?.detail || err.message || 'Connection failed'
+    errorMessage.value = getSetupErrorMessage(error, 'Connection failed')
   } finally {
     testingRedis.value = false
   }
@@ -622,8 +623,7 @@ async function performInstall() {
     // Start polling for service restart
     waitForServiceRestart()
   } catch (error: unknown) {
-    const err = error as { response?: { data?: { detail?: string } }; message?: string }
-    errorMessage.value = err.response?.data?.detail || err.message || 'Installation failed'
+    errorMessage.value = getSetupErrorMessage(error, 'Installation failed')
   } finally {
     installing.value = false
   }
@@ -639,24 +639,20 @@ async function waitForServiceRestart() {
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      // Use setup status endpoint as it tells us the real mode
-      // Service might return 404 or connection refused while restarting
-      const response = await fetch('/setup/status', {
+      // Poll a normal-mode public API. It is absent during setup mode and
+      // becomes available once the backend finishes switching into app mode.
+      const response = await fetch('/api/v1/settings/public', {
         method: 'GET',
         cache: 'no-store'
       })
 
       if (response.ok) {
-        const data = await response.json()
-        // If needs_setup is false, service has restarted in normal mode
-        if (data.data && !data.data.needs_setup) {
-          serviceReady.value = true
-          // Redirect to login page after a short delay
-          setTimeout(() => {
-            window.location.href = '/login'
-          }, 1500)
-          return
-        }
+        serviceReady.value = true
+        // Redirect to login page after a short delay
+        setTimeout(() => {
+          window.location.href = '/login'
+        }, 1500)
+        return
       }
     } catch {
       // Service not ready or network error during restart, continue polling

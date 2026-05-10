@@ -218,7 +218,7 @@ export default {
       email: 'Email',
       password: 'Password',
       confirmPassword: 'Confirm Password',
-      passwordPlaceholder: 'Min 6 characters',
+      passwordPlaceholder: 'Min 8 characters',
       confirmPasswordPlaceholder: 'Confirm password',
       passwordMismatch: 'Passwords do not match'
     },
@@ -2392,6 +2392,14 @@ export default {
           refreshTokenPlaceholder: 'Paste your OpenAI Refresh Token...\nSupports multiple, one per line',
           sessionTokenAuth: 'Manual ST Input',
           sessionTokenDesc: 'Enter your existing Sora Session Token(s). Supports batch input (one per line). The system will automatically validate and create accounts.',
+          accessTokenAuth: 'Import AT / CSV',
+          openaiAccessTokenDesc: 'Paste OpenAI Access Tokens directly to create accounts. Supports one token per line, or importing CSV files with access_token / refresh_token / id_token / email columns.',
+          openaiAccessTokenPlaceholder: 'Option 1: paste Access Tokens, one per line\nOption 2: paste raw CSV content or load a .csv file',
+          openaiAccessTokenFileHint: 'Supports .csv / .txt; CSV must contain an access_token column.',
+          soraAccessTokenDesc: 'Paste Access Tokens directly to create accounts without going through the OAuth flow. Batch input is supported, one token per line.',
+          soraAccessTokenPlaceholder: 'Paste Access Tokens, one per line',
+          soraAccessTokenFileHint: 'Supports .txt / .csv and loads the content as bulk text input.',
+          accessTokenFileLoadFailed: 'Failed to read file',
           sessionTokenPlaceholder: 'Paste your Sora Session Token...\nSupports multiple, one per line',
           sessionTokenRawLabel: 'Raw Input',
           sessionTokenRawPlaceholder: 'Paste /api/auth/session raw payload or Session Token...',
@@ -2405,7 +2413,8 @@ export default {
           validating: 'Validating...',
           validateAndCreate: 'Validate & Create Account',
           pleaseEnterRefreshToken: 'Please enter Refresh Token',
-          pleaseEnterSessionToken: 'Please enter Session Token'
+          pleaseEnterSessionToken: 'Please enter Session Token',
+          pleaseEnterAccessToken: 'Please enter at least one Access Token'
         },
         // Gemini specific
 	        gemini: {

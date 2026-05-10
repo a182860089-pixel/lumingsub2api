@@ -129,7 +129,15 @@ vite.config.js
 docs/*
 .serena/
 .codex/
+.omx/
 frontend/coverage/
 aicodex
 output/
+
+# Local account import/export payloads
+accounts*.csv
+accounts-import.json
+
+# Local backend build artifacts
+backend/sub2api-*
 

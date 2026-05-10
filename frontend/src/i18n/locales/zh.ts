@@ -218,7 +218,7 @@ export default {
       email: '邮箱',
       password: '密码',
       confirmPassword: '确认密码',
-      passwordPlaceholder: '至少 6 个字符',
+      passwordPlaceholder: '至少 8 个字符',
       confirmPasswordPlaceholder: '确认密码',
       passwordMismatch: '密码不匹配'
     },
@@ -2528,6 +2528,14 @@ export default {
           refreshTokenPlaceholder: '粘贴您的 OpenAI Refresh Token...\n支持多个，每行一个',
           sessionTokenAuth: '手动输入 ST',
           sessionTokenDesc: '输入您已有的 Sora Session Token，支持批量输入（每行一个），系统将自动验证并创建账号。',
+          accessTokenAuth: '导入 AT / CSV',
+          openaiAccessTokenDesc: '直接粘贴 OpenAI Access Token 创建账号。支持每行一个，也支持导入包含 access_token / refresh_token / id_token / email 列的 CSV。',
+          openaiAccessTokenPlaceholder: '方式1：粘贴 Access Token，每行一个\n方式2：粘贴 CSV 全文或导入 .csv 文件',
+          openaiAccessTokenFileHint: '支持 .csv / .txt；CSV 需包含 access_token 列。',
+          soraAccessTokenDesc: '直接粘贴 Access Token 创建账号，无需 OAuth 授权流程。支持批量输入（每行一个）。',
+          soraAccessTokenPlaceholder: '粘贴 Access Token，每行一个',
+          soraAccessTokenFileHint: '支持 .txt / .csv，读取后会按文本批量导入。',
+          accessTokenFileLoadFailed: '文件读取失败',
           sessionTokenPlaceholder: '粘贴您的 Sora Session Token...\n支持多个，每行一个',
           sessionTokenRawLabel: '原始字符串',
           sessionTokenRawPlaceholder: '粘贴 /api/auth/session 原始数据或 Session Token...',
@@ -2541,7 +2549,8 @@ export default {
           validating: '验证中...',
           validateAndCreate: '验证并创建账号',
           pleaseEnterRefreshToken: '请输入 Refresh Token',
-          pleaseEnterSessionToken: '请输入 Session Token'
+          pleaseEnterSessionToken: '请输入 Session Token',
+          pleaseEnterAccessToken: '请输入至少一个 Access Token'
         },
         // Gemini specific
         gemini: {

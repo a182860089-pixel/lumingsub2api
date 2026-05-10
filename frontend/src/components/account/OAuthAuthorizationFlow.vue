@@ -311,13 +311,13 @@
           </div>
         </div>
 
-        <!-- Access Token Input (Sora) -->
+        <!-- Access Token Input (OpenAI / Sora) -->
         <div v-if="inputMethod === 'access_token'" class="space-y-4">
           <div
             class="rounded-lg border border-blue-300 bg-white/80 p-4 dark:border-blue-600 dark:bg-gray-800/80"
           >
             <p class="mb-3 text-sm text-blue-700 dark:text-blue-300">
-              {{ t('admin.accounts.oauth.openai.accessTokenDesc', '直接粘贴 Access Token 创建账号，无需 OAuth 授权流程。支持批量导入（每行一个）。') }}
+              {{ accessTokenDesc }}
             </p>
 
             <div class="mb-4">
@@ -337,8 +337,27 @@
                 v-model="accessTokenInput"
                 rows="3"
                 class="input w-full resize-y font-mono text-sm"
-                :placeholder="t('admin.accounts.oauth.openai.accessTokenPlaceholder', '粘贴 Access Token，每行一个')"
+                :placeholder="accessTokenPlaceholder"
               ></textarea>
+              <div class="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="btn btn-secondary px-2 py-1 text-xs"
+                  @click="openAccessTokenFilePicker"
+                >
+                  {{ t('common.chooseFile') }}
+                </button>
+                <span class="text-xs text-blue-600 dark:text-blue-400">
+                  {{ accessTokenFileHint }}
+                </span>
+              </div>
+              <input
+                ref="accessTokenFileInput"
+                type="file"
+                class="hidden"
+                accept=".csv,.txt,text/csv,text/plain"
+                @change="handleAccessTokenFileChange"
+              />
               <p
                 v-if="parsedAccessTokenCount > 1"
                 class="mt-1 text-xs text-blue-600 dark:text-blue-400"
@@ -359,7 +378,7 @@
             <button
               type="button"
               class="btn btn-primary w-full"
-              :disabled="loading || !accessTokenInput.trim()"
+              :disabled="loading || parsedAccessTokenCount === 0"
               @click="handleImportAccessToken"
             >
               <Icon name="sparkles" size="sm" class="mr-2" />
@@ -743,6 +762,8 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useClipboard } from '@/composables/useClipboard'
 import { parseSoraRawTokens } from '@/utils/soraTokenParser'
+import { parseOpenAIOAuthImportInput } from '@/utils/openaiAccountImport'
+import { useAppStore } from '@/stores/app'
 import Icon from '@/components/icons/Icon.vue'
 import type { AddMethod, AuthInputMethod } from '@/composables/useAccountOAuth'
 import type { AccountPlatform } from '@/types'
@@ -760,7 +781,7 @@ interface Props {
   showCookieOption?: boolean // Whether to show cookie auto-auth option
   showRefreshTokenOption?: boolean // Whether to show refresh token input option (OpenAI only)
   showSessionTokenOption?: boolean // Whether to show session token input option (Sora only)
-  showAccessTokenOption?: boolean // Whether to show access token input option (Sora only)
+  showAccessTokenOption?: boolean // Whether to show access token input option (OpenAI / Sora)
   platform?: AccountPlatform // Platform type for different UI/text
   showProjectId?: boolean // New prop to control project ID visibility
 }
@@ -793,6 +814,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 
 const isOpenAI = computed(() => props.platform === 'openai' || props.platform === 'sora')
 
@@ -821,6 +843,39 @@ const oauthImportantNotice = computed(() => {
   if (props.platform === 'antigravity') return t('admin.accounts.oauth.antigravity.importantNotice')
   return ''
 })
+const accessTokenDesc = computed(() => (
+  props.platform === 'openai'
+    ? t(
+      'admin.accounts.oauth.openai.openaiAccessTokenDesc',
+      '直接粘贴 OpenAI Access Token 创建账号。支持每行一个，也支持导入包含 access_token / refresh_token / id_token / email 列的 CSV。'
+    )
+    : t(
+      'admin.accounts.oauth.openai.soraAccessTokenDesc',
+      '直接粘贴 Access Token 创建账号，无需 OAuth 授权流程。支持批量输入（每行一个）。'
+    )
+))
+const accessTokenPlaceholder = computed(() => (
+  props.platform === 'openai'
+    ? t(
+      'admin.accounts.oauth.openai.openaiAccessTokenPlaceholder',
+      '方式1：粘贴 Access Token，每行一个\n方式2：粘贴 CSV 全文或导入 .csv 文件'
+    )
+    : t(
+      'admin.accounts.oauth.openai.soraAccessTokenPlaceholder',
+      '粘贴 Access Token，每行一个'
+    )
+))
+const accessTokenFileHint = computed(() => (
+  props.platform === 'openai'
+    ? t(
+      'admin.accounts.oauth.openai.openaiAccessTokenFileHint',
+      '支持 .csv / .txt；CSV 需包含 access_token 列。'
+    )
+    : t(
+      'admin.accounts.oauth.openai.soraAccessTokenFileHint',
+      '支持 .txt / .csv，读取后会按文本批量导入。'
+    )
+))
 
 // Local state
 const inputMethod = ref<AuthInputMethod>(props.showCookieOption ? 'manual' : 'manual')
@@ -829,6 +884,7 @@ const sessionKeyInput = ref('')
 const refreshTokenInput = ref('')
 const sessionTokenInput = ref('')
 const accessTokenInput = ref('')
+const accessTokenFileInput = ref<HTMLInputElement | null>(null)
 const showHelpDialog = ref(false)
 const oauthState = ref('')
 const projectId = ref('')
@@ -876,10 +932,7 @@ const parsedAccessTokensText = computed(() => {
 const soraSessionUrl = 'https://sora.chatgpt.com/api/auth/session'
 
 const parsedAccessTokenCount = computed(() => {
-  return accessTokenInput.value
-    .split('\n')
-    .map((at) => at.trim())
-    .filter((at) => at).length
+  return parseOpenAIOAuthImportInput(accessTokenInput.value).length
 })
 
 // Watchers
@@ -964,8 +1017,48 @@ const handleCopySoraSessionUrl = () => {
 }
 
 const handleImportAccessToken = () => {
-  if (accessTokenInput.value.trim()) {
+  if (parsedAccessTokenCount.value > 0) {
     emit('import-access-token', accessTokenInput.value.trim())
+  }
+}
+
+const readFileAsText = async (sourceFile: File): Promise<string> => {
+  if (typeof sourceFile.text === 'function') {
+    return sourceFile.text()
+  }
+
+  if (typeof sourceFile.arrayBuffer === 'function') {
+    const buffer = await sourceFile.arrayBuffer()
+    return new TextDecoder().decode(buffer)
+  }
+
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file'))
+    reader.readAsText(sourceFile)
+  })
+}
+
+const openAccessTokenFilePicker = () => {
+  accessTokenFileInput.value?.click()
+}
+
+const handleAccessTokenFileChange = async (event: Event) => {
+  const target = event.target as HTMLInputElement
+  const selectedFile = target.files?.[0]
+  if (!selectedFile) {
+    return
+  }
+
+  try {
+    accessTokenInput.value = await readFileAsText(selectedFile)
+  } catch (error: any) {
+    appStore.showError(
+      error?.message || t('admin.accounts.oauth.openai.accessTokenFileLoadFailed', '文件读取失败')
+    )
+  } finally {
+    target.value = ''
   }
 }
 
@@ -985,6 +1078,7 @@ defineExpose({
     sessionKeyInput.value = ''
     refreshTokenInput.value = ''
     sessionTokenInput.value = ''
+    accessTokenInput.value = ''
     inputMethod.value = 'manual'
     showHelpDialog.value = false
   }

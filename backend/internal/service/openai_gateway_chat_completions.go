@@ -223,6 +223,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 
 	var finalResponse *apicompat.ResponsesResponse
 	var usage OpenAIUsage
+	acc := apicompat.NewResponsesOutputAccumulator()
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -239,6 +240,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			)
 			continue
 		}
+		acc.Apply(&event)
 
 		if (event.Type == "response.completed" || event.Type == "response.incomplete" || event.Type == "response.failed") &&
 			event.Response != nil {
@@ -267,6 +269,11 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	if finalResponse == nil {
 		writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
 		return nil, fmt.Errorf("upstream stream ended without terminal event")
+	}
+	if !responsesOutputHasMeaningfulData(finalResponse.Output) {
+		if reconstructed := acc.Outputs(); len(reconstructed) > 0 {
+			finalResponse.Output = reconstructed
+		}
 	}
 
 	chatResp := apicompat.ResponsesToChatCompletions(finalResponse, originalModel)

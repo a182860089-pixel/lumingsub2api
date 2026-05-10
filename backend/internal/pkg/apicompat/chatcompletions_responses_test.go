@@ -469,6 +469,65 @@ func TestResponsesToChatCompletions_WebSearch(t *testing.T) {
 	assert.Equal(t, "search results", content)
 }
 
+func TestResponsesOutputAccumulator_ReconstructsMessageText(t *testing.T) {
+	acc := NewResponsesOutputAccumulator()
+
+	acc.Apply(&ResponsesStreamEvent{
+		Type:        "response.output_item.added",
+		OutputIndex: 0,
+		Item: &ResponsesOutput{
+			ID:      "msg_1",
+			Type:    "message",
+			Role:    "assistant",
+			Status:  "in_progress",
+			Content: []ResponsesContentPart{},
+		},
+	})
+	acc.Apply(&ResponsesStreamEvent{
+		Type:         "response.content_part.added",
+		OutputIndex:  0,
+		ContentIndex: 0,
+		Part: &ResponsesContentPart{
+			Type: "output_text",
+			Text: "",
+		},
+	})
+	acc.Apply(&ResponsesStreamEvent{
+		Type:         "response.output_text.delta",
+		OutputIndex:  0,
+		ContentIndex: 0,
+		Delta:        "O",
+	})
+	acc.Apply(&ResponsesStreamEvent{
+		Type:         "response.output_text.delta",
+		OutputIndex:  0,
+		ContentIndex: 0,
+		Delta:        "K",
+	})
+	acc.Apply(&ResponsesStreamEvent{
+		Type:         "response.output_item.done",
+		OutputIndex:  0,
+		ContentIndex: 0,
+		Item: &ResponsesOutput{
+			ID:     "msg_1",
+			Type:   "message",
+			Role:   "assistant",
+			Status: "completed",
+			Content: []ResponsesContentPart{
+				{Type: "output_text", Text: "OK"},
+			},
+		},
+	})
+
+	outputs := acc.Outputs()
+	require.Len(t, outputs, 1)
+	require.Len(t, outputs[0].Content, 1)
+	assert.Equal(t, "message", outputs[0].Type)
+	assert.Equal(t, "assistant", outputs[0].Role)
+	assert.Equal(t, "output_text", outputs[0].Content[0].Type)
+	assert.Equal(t, "OK", outputs[0].Content[0].Text)
+}
+
 // ---------------------------------------------------------------------------
 // Streaming: ResponsesEventToChatChunks tests
 // ---------------------------------------------------------------------------

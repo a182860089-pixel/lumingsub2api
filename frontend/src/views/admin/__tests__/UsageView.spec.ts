@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import UsageView from '../UsageView.vue'
 
-const { list, getStats, getSnapshotV2, getById } = vi.hoisted(() => {
+const { list, getStats, getSnapshotV2, getById, route } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -15,8 +15,15 @@ const { list, getStats, getSnapshotV2, getById } = vi.hoisted(() => {
     getStats: vi.fn(),
     getSnapshotV2: vi.fn(),
     getById: vi.fn(),
+    route: {
+      query: {},
+    },
   }
 })
+
+vi.mock('vue-router', () => ({
+  useRoute: () => route,
+}))
 
 const messages: Record<string, string> = {
   'admin.dashboard.day': 'Day',
@@ -94,6 +101,7 @@ const GroupDistributionChartStub = {
 describe('admin UsageView distribution metric toggles', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    route.query = {}
     list.mockReset()
     getStats.mockReset()
     getSnapshotV2.mockReset()

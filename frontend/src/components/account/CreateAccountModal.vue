@@ -2505,7 +2505,7 @@
         :show-cookie-option="form.platform === 'anthropic'"
         :show-refresh-token-option="form.platform === 'openai' || form.platform === 'sora' || form.platform === 'antigravity'"
         :show-session-token-option="form.platform === 'sora'"
-        :show-access-token-option="form.platform === 'sora'"
+        :show-access-token-option="form.platform === 'openai' || form.platform === 'sora'"
         :platform="form.platform"
         :show-project-id="geminiOAuthType === 'code_assist'"
         @generate-url="handleGenerateUrl"
@@ -2870,6 +2870,7 @@ import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import { applyInterceptWarmup } from '@/components/account/credentialsBuilder'
 import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
+import { parseOpenAIOAuthImportInput, type ImportedOpenAIOAuthRecord } from '@/utils/openaiAccountImport'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import {
   // OPENAI_WS_MODE_CTX_POOL,
@@ -4115,18 +4116,33 @@ const handleValidateSessionToken = (sessionToken: string) => {
   }
 }
 
-// Sora 手动 AT 批量导入
+const buildImportedOpenAIOAuthCredentials = (item: ImportedOpenAIOAuthRecord): Record<string, unknown> => {
+  const credentials: Record<string, unknown> = {
+    access_token: item.accessToken,
+  }
+
+  if (item.refreshToken) {
+    credentials.refresh_token = item.refreshToken
+  }
+  if (item.idToken) {
+    credentials.id_token = item.idToken
+  }
+  if (item.accountId) {
+    credentials.chatgpt_account_id = item.accountId
+  }
+
+  return credentials
+}
+
+// OpenAI / Sora 手动 AT 或 CSV 批量导入
 const handleImportAccessToken = async (accessTokenInput: string) => {
   const oauthClient = activeOpenAIOAuth.value
   if (!accessTokenInput.trim()) return
 
-  const accessTokens = accessTokenInput
-    .split('\n')
-    .map((at) => at.trim())
-    .filter((at) => at)
+  const importedItems = parseOpenAIOAuthImportInput(accessTokenInput)
 
-  if (accessTokens.length === 0) {
-    oauthClient.error.value = 'Please enter at least one Access Token'
+  if (importedItems.length === 0) {
+    oauthClient.error.value = t('admin.accounts.oauth.openai.pleaseEnterAccessToken', '请输入至少一个 Access Token')
     return
   }
 
@@ -4136,32 +4152,84 @@ const handleImportAccessToken = async (accessTokenInput: string) => {
   let successCount = 0
   let failedCount = 0
   const errors: string[] = []
+  const shouldCreateOpenAI = form.platform === 'openai'
+  const shouldCreateSora = form.platform === 'sora'
 
   try {
-    for (let i = 0; i < accessTokens.length; i++) {
+    for (let i = 0; i < importedItems.length; i++) {
       try {
-        const credentials: Record<string, unknown> = {
-          access_token: accessTokens[i],
-        }
-        const soraExtra = buildSoraExtra()
+        const item = importedItems[i]
+        const credentials = buildImportedOpenAIOAuthCredentials(item)
+        const oauthExtra = item.email ? { email: item.email } : undefined
+        const extra = buildOpenAIExtra(oauthExtra)
+        const accountName = importedItems.length > 1 ? `${form.name} #${i + 1}` : form.name
 
-        const accountName = accessTokens.length > 1 ? `${form.name} #${i + 1}` : form.name
-        await adminAPI.accounts.create({
-          name: accountName,
-          notes: form.notes,
-          platform: 'sora',
-          type: 'oauth',
-          credentials,
-          extra: soraExtra,
-          proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
-          group_ids: form.group_ids,
-          expires_at: form.expires_at,
-          auto_pause_on_expired: autoPauseOnExpired.value
-        })
+        if (shouldCreateOpenAI && !isOpenAIModelRestrictionDisabled.value) {
+          const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+          if (modelMapping) {
+            credentials.model_mapping = modelMapping
+          }
+        }
+
+        if (shouldCreateOpenAI && !applyTempUnschedConfig(credentials)) {
+          return
+        }
+
+        let openaiAccountId: string | number | undefined
+
+        if (shouldCreateOpenAI) {
+          const openaiAccount = await adminAPI.accounts.create({
+            name: accountName,
+            notes: form.notes,
+            platform: 'openai',
+            type: 'oauth',
+            credentials,
+            extra,
+            proxy_id: form.proxy_id,
+            concurrency: form.concurrency,
+            load_factor: form.load_factor ?? undefined,
+            priority: form.priority,
+            rate_multiplier: form.rate_multiplier,
+            group_ids: form.group_ids,
+            expires_at: form.expires_at,
+            auto_pause_on_expired: autoPauseOnExpired.value
+          })
+          openaiAccountId = openaiAccount.id
+        }
+
+        if (shouldCreateSora) {
+          const soraCredentials: Record<string, unknown> = {
+            access_token: credentials.access_token,
+          }
+          if (typeof credentials.refresh_token === 'string' && credentials.refresh_token) {
+            soraCredentials.refresh_token = credentials.refresh_token
+          }
+          if (typeof credentials.id_token === 'string' && credentials.id_token) {
+            soraCredentials.id_token = credentials.id_token
+          }
+          if (typeof credentials.chatgpt_account_id === 'string' && credentials.chatgpt_account_id) {
+            soraCredentials.chatgpt_account_id = credentials.chatgpt_account_id
+          }
+
+          const soraExtra = buildSoraExtra(oauthExtra, openaiAccountId)
+          await adminAPI.accounts.create({
+            name: accountName,
+            notes: form.notes,
+            platform: 'sora',
+            type: 'oauth',
+            credentials: soraCredentials,
+            extra: soraExtra,
+            proxy_id: form.proxy_id,
+            concurrency: form.concurrency,
+            load_factor: form.load_factor ?? undefined,
+            priority: form.priority,
+            rate_multiplier: form.rate_multiplier,
+            group_ids: form.group_ids,
+            expires_at: form.expires_at,
+            auto_pause_on_expired: autoPauseOnExpired.value
+          })
+        }
+
         successCount++
       } catch (error: any) {
         failedCount++
@@ -4172,7 +4240,7 @@ const handleImportAccessToken = async (accessTokenInput: string) => {
 
     if (successCount > 0 && failedCount === 0) {
       appStore.showSuccess(
-        accessTokens.length > 1
+        importedItems.length > 1
           ? t('admin.accounts.oauth.batchSuccess', { count: successCount })
           : t('admin.accounts.accountCreated')
       )
